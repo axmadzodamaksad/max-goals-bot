@@ -1,0 +1,20 @@
+{
+  "name": "max-goals-bot",
+  "version": "1.0.0",
+  "description": "Telegram bot for goals management with deadline reminders",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "keywords": ["telegram", "bot", "goals", "productivity"],
+  "author": "Your Name",
+  "license": "MIT",
+  "dependencies": {
+    "node-telegram-bot-api": "^0.64.0",
+    "node-schedule": "^2.1.1",
+    "express": "^4.18.2"
+  },
+  "engines": {
+    "node": ">=16.x"
+  }
+}
