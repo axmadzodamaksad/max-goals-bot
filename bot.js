@@ -12,7 +12,7 @@ if (!token) {
 
 const bot = new TelegramBot(token, { polling: true });
 
-// Хранилище данных (в продакшене используйте базу данных)
+// Хранилище данных
 const users = {};
 
 // Инициализация пользователя
@@ -20,7 +20,9 @@ function initUser(chatId) {
   if (!users[chatId]) {
     users[chatId] = {
       goals: [],
-      notifications: true
+      notifications: true,
+      waitingFor: null,
+      tempGoal: {}
     };
   }
 }
@@ -81,9 +83,10 @@ bot.onText(/\/help/, (msg) => {
 📖 *Инструкция по использованию:*
 
 *Добавление цели:*
-/add
-Затем введите: Название | Описание | ГГГГ-ММ-ДД
-Пример: Выучить Python | Пройти курс | 2024-12-31
+1. Отправьте /add
+2. Введите название цели
+3. Введите описание (или пропустите)
+4. Введите дату дедлайна (ГГГГ-ММ-ДД)
 
 *Просмотр целей:*
 /list - все цели
@@ -95,15 +98,12 @@ bot.onText(/\/help/, (msg) => {
 
 *Уведомления:*
 Бот автоматически напомнит:
-- За 7 дней до дедлайна
-- За 3 дня до дедлайна
-- За 1 день до дедлайна
-- В день дедлайна
+• За 7 дней до дедлайна
+• За 3 дня до дедлайна
+• За 1 день до дедлайна
+• В день дедлайна
 
 /notify - отключить уведомления
-
-*Категории целей:*
-🔵 Личное | 🟣 Работа | 🟢 Здоровье | 🟠 Обучение
   `;
   
   bot.sendMessage(chatId, helpMessage, { parse_mode: 'Markdown' });
@@ -114,66 +114,116 @@ bot.onText(/\/add/, (msg) => {
   const chatId = msg.chat.id;
   initUser(chatId);
   
-  const message = `
-➕ *Добавление новой цели*
-
-Отправьте сообщение в формате:
-\`Название | Описание | ГГГГ-ММ-ДД\`
-
-*Пример:*
-\`Запустить проект | Разработка MVP | 2024-12-31\`
-
-Или отправьте только название:
-\`Выучить английский\`
-  `;
+  users[chatId].waitingFor = 'title';
+  users[chatId].tempGoal = {};
   
-  bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
-  
-  users[chatId].waitingFor = 'goal_input';
+  bot.sendMessage(chatId, '📝 *Шаг 1/3*\n\nВведите *название* цели:', { parse_mode: 'Markdown' });
 });
 
-// Обработка ввода новой цели
+// Команда /cancel - отмена добавления цели
+bot.onText(/\/cancel/, (msg) => {
+  const chatId = msg.chat.id;
+  initUser(chatId);
+  
+  users[chatId].waitingFor = null;
+  users[chatId].tempGoal = {};
+  
+  bot.sendMessage(chatId, '❌ Добавление цели отменено');
+});
+
+// Обработка сообщений
 bot.on('message', (msg) => {
   const chatId = msg.chat.id;
   const text = msg.text;
   
+  // Пропускаем команды
   if (text.startsWith('/')) return;
   
   initUser(chatId);
   
-  if (users[chatId].waitingFor === 'goal_input') {
-    const parts = text.split('|').map(p => p.trim());
+  const state = users[chatId].waitingFor;
+  
+  // Шаг 1: Получение названия
+  if (state === 'title') {
+    users[chatId].tempGoal.title = text.trim();
+    users[chatId].waitingFor = 'description';
     
-    if (parts.length === 0) return;
+    bot.sendMessage(chatId, 
+      '📝 *Шаг 2/3*\n\nВведите *описание* цели\n(или отправьте "-" чтобы пропустить):', 
+      { parse_mode: 'Markdown' }
+    );
+    return;
+  }
+  
+  // Шаг 2: Получение описания
+  if (state === 'description') {
+    users[chatId].tempGoal.description = text.trim() === '-' ? '' : text.trim();
+    users[chatId].waitingFor = 'deadline';
     
+    bot.sendMessage(chatId, 
+      '📅 *Шаг 3/3*\n\nВведите *дату дедлайна* в формате:\n`ГГГГ-ММ-ДД`\n\n*Примеры:*\n`2025-12-31`\n`2025-01-15`\n\n(или отправьте "-" чтобы пропустить)', 
+      { parse_mode: 'Markdown' }
+    );
+    return;
+  }
+  
+  // Шаг 3: Получение дедлайна
+  if (state === 'deadline') {
+    let deadline = null;
+    
+    if (text.trim() !== '-') {
+      // Проверка формата даты
+      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dateRegex.test(text.trim())) {
+        bot.sendMessage(chatId, 
+          '❌ Неверный формат даты!\n\nИспользуйте формат: `ГГГГ-ММ-ДД`\nНапример: `2025-12-31`\n\nПопробуйте снова:', 
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+      
+      // Проверка валидности даты
+      const date = new Date(text.trim());
+      if (isNaN(date.getTime())) {
+        bot.sendMessage(chatId, 
+          '❌ Некорректная дата!\n\nПроверьте правильность даты и попробуйте снова:', 
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+      
+      deadline = text.trim();
+    }
+    
+    // Создание цели
     const goal = {
       id: Date.now(),
-      title: parts[0] || 'Без названия',
-      description: parts[1] || '',
-      deadline: parts[2] || null,
+      title: users[chatId].tempGoal.title,
+      description: users[chatId].tempGoal.description,
+      deadline: deadline,
       completed: false,
       createdAt: new Date().toISOString()
     };
     
-    if (goal.deadline && isNaN(Date.parse(goal.deadline))) {
-      bot.sendMessage(chatId, '❌ Неверный формат даты. Используйте ГГГГ-ММ-ДД');
-      return;
-    }
-    
     users[chatId].goals.push(goal);
     users[chatId].waitingFor = null;
+    users[chatId].tempGoal = {};
     
-    let response = `✅ *Цель добавлена!*\n\n`;
-    response += `📌 ${goal.title}\n`;
-    if (goal.description) response += `📝 ${goal.description}\n`;
+    // Формирование ответа
+    let response = '✅ *Цель успешно добавлена!*\n\n';
+    response += `📌 *Название:* ${goal.title}\n`;
+    if (goal.description) response += `📝 *Описание:* ${goal.description}\n`;
     if (goal.deadline) {
       const daysLeft = getDaysLeft(goal.deadline);
-      response += `📅 Дедлайн: ${formatDate(goal.deadline)}\n`;
-      response += `⏰ Осталось: ${daysLeft} дн.\n`;
+      response += `📅 *Дедлайн:* ${formatDate(goal.deadline)}\n`;
+      response += `⏰ *Осталось дней:* ${daysLeft}\n`;
+    } else {
+      response += `📅 *Дедлайн:* не установлен\n`;
     }
-    response += `\n🆔 ID: ${goal.id}`;
+    response += `\n🆔 ID: \`${goal.id}\``;
     
     bot.sendMessage(chatId, response, { parse_mode: 'Markdown' });
+    return;
   }
 });
 
@@ -185,7 +235,7 @@ bot.onText(/\/list/, (msg) => {
   const goals = users[chatId].goals;
   
   if (goals.length === 0) {
-    bot.sendMessage(chatId, '📭 У вас пока нет целей. Добавьте первую: /add');
+    bot.sendMessage(chatId, '📭 У вас пока нет целей.\n\nДобавьте первую командой: /add');
     return;
   }
   
@@ -194,12 +244,14 @@ bot.onText(/\/list/, (msg) => {
   goals.forEach((goal) => {
     const status = goal.completed ? '✅' : '⏳';
     message += `${status} *${goal.title}*\n`;
-    if (goal.description) message += `   ${goal.description}\n`;
+    if (goal.description) message += `   📝 ${goal.description}\n`;
     if (goal.deadline) {
       const daysLeft = getDaysLeft(goal.deadline);
-      message += `   📅 ${formatDate(goal.deadline)} (${daysLeft} дн.)\n`;
+      message += `   📅 ${formatDate(goal.deadline)} (${daysLeft >= 0 ? daysLeft + ' дн.' : 'просрочено на ' + Math.abs(daysLeft) + ' дн.'})\n`;
+    } else {
+      message += `   📅 Без дедлайна\n`;
     }
-    message += `   🆔 ID: ${goal.id}\n\n`;
+    message += `   🆔 ID: \`${goal.id}\`\n\n`;
   });
   
   bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
@@ -213,12 +265,13 @@ bot.onText(/\/active/, (msg) => {
   const activeGoals = users[chatId].goals.filter(g => !g.completed);
   
   if (activeGoals.length === 0) {
-    bot.sendMessage(chatId, '🎉 Нет активных целей! Все выполнено или добавьте новую: /add');
+    bot.sendMessage(chatId, '🎉 Нет активных целей!\n\nВсе выполнено или добавьте новую: /add');
     return;
   }
   
   let message = '⏳ *Активные цели:*\n\n';
   
+  // Сортировка по дедлайну
   activeGoals.sort((a, b) => {
     if (!a.deadline) return 1;
     if (!b.deadline) return -1;
@@ -227,13 +280,15 @@ bot.onText(/\/active/, (msg) => {
   
   activeGoals.forEach((goal) => {
     message += `📌 *${goal.title}*\n`;
-    if (goal.description) message += `   ${goal.description}\n`;
+    if (goal.description) message += `   📝 ${goal.description}\n`;
     if (goal.deadline) {
       const daysLeft = getDaysLeft(goal.deadline);
-      const urgency = daysLeft <= 3 ? '🔴' : daysLeft <= 7 ? '🟡' : '🟢';
-      message += `   ${urgency} ${formatDate(goal.deadline)} (${daysLeft} дн.)\n`;
+      const urgency = daysLeft < 0 ? '🔴' : daysLeft <= 3 ? '🔴' : daysLeft <= 7 ? '🟡' : '🟢';
+      message += `   ${urgency} ${formatDate(goal.deadline)} (${daysLeft >= 0 ? daysLeft + ' дн.' : 'просрочено!'})\n`;
+    } else {
+      message += `   📅 Без дедлайна\n`;
     }
-    message += `   🆔 ID: ${goal.id}\n\n`;
+    message += `   🆔 ID: \`${goal.id}\`\n\n`;
   });
   
   bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
@@ -248,14 +303,19 @@ bot.onText(/\/done (.+)/, (msg, match) => {
   const goal = users[chatId].goals.find(g => g.id === goalId);
   
   if (!goal) {
-    bot.sendMessage(chatId, '❌ Цель не найдена. Проверьте ID командой /list');
+    bot.sendMessage(chatId, '❌ Цель не найдена.\n\nПроверьте ID командой /list');
+    return;
+  }
+  
+  if (goal.completed) {
+    bot.sendMessage(chatId, '⚠️ Эта цель уже отмечена как выполненная!');
     return;
   }
   
   goal.completed = true;
   goal.completedAt = new Date().toISOString();
   
-  bot.sendMessage(chatId, `✅ Поздравляю! Цель "${goal.title}" выполнена! 🎉`);
+  bot.sendMessage(chatId, `✅ *Поздравляю!*\n\nЦель "${goal.title}" выполнена! 🎉`, { parse_mode: 'Markdown' });
 });
 
 // Команда /delete
@@ -267,7 +327,7 @@ bot.onText(/\/delete (.+)/, (msg, match) => {
   const goalIndex = users[chatId].goals.findIndex(g => g.id === goalId);
   
   if (goalIndex === -1) {
-    bot.sendMessage(chatId, '❌ Цель не найдена. Проверьте ID командой /list');
+    bot.sendMessage(chatId, '❌ Цель не найдена.\n\nПроверьте ID командой /list');
     return;
   }
   
@@ -301,13 +361,20 @@ bot.onText(/\/stats/, (msg) => {
     return daysLeft <= 3 && daysLeft >= 0;
   }).length;
   
+  const overdue = goals.filter(g => {
+    if (g.completed || !g.deadline) return false;
+    const daysLeft = getDaysLeft(g.deadline);
+    return daysLeft < 0;
+  }).length;
+  
   const message = `
 📊 *Ваша статистика:*
 
 📋 Всего целей: ${total}
 ✅ Выполнено: ${completed}
 ⏳ Активных: ${active}
-🔴 Срочных (до 3 дней): ${urgent}
+🔴 Срочных (≤3 дня): ${urgent}
+⚠️ Просроченных: ${overdue}
 
 ${completed > 0 ? `🎯 Прогресс: ${Math.round(completed / total * 100)}%` : ''}
   `;
@@ -328,15 +395,15 @@ schedule.scheduleJob('0 9 * * *', () => {
       let message = null;
       
       if (daysLeft === 0) {
-        message = `🔴 *СЕГОДНЯ ДЕДЛАЙН!*\n📌 ${goal.title}\n\nНе забудьте завершить цель!`;
+        message = `🔴 *СЕГОДНЯ ДЕДЛАЙН!*\n\n📌 ${goal.title}\n\nНе забудьте завершить цель!`;
       } else if (daysLeft === 1) {
-        message = `🟠 *Завтра дедлайн!*\n📌 ${goal.title}\n\nОстался 1 день!`;
+        message = `🟠 *Завтра дедлайн!*\n\n📌 ${goal.title}\n\nОстался 1 день!`;
       } else if (daysLeft === 3) {
-        message = `🟡 *До дедлайна 3 дня*\n📌 ${goal.title}`;
+        message = `🟡 *До дедлайна 3 дня*\n\n📌 ${goal.title}`;
       } else if (daysLeft === 7) {
-        message = `🟢 *До дедлайна неделя*\n📌 ${goal.title}`;
-      } else if (daysLeft < 0) {
-        message = `⚠️ *Дедлайн просрочен!*\n📌 ${goal.title}\n\nПросрочено на ${Math.abs(daysLeft)} дн.`;
+        message = `🟢 *До дедлайна неделя*\n\n📌 ${goal.title}`;
+      } else if (daysLeft < 0 && daysLeft === -1) {
+        message = `⚠️ *Дедлайн просрочен на 1 день!*\n\n📌 ${goal.title}`;
       }
       
       if (message) {
@@ -354,7 +421,7 @@ bot.on('polling_error', (error) => {
   console.log('Ошибка polling:', error);
 });
 
-// Keep-alive для Render (чтобы не засыпал)
+// Keep-alive для Render
 const express = require('express');
 const app = express();
 const PORT = process.env.PORT || 3000;
